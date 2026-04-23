@@ -3,18 +3,18 @@ mod util;
 
 pub use error::Error;
 use glob::glob;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
 	env, fs,
 	fs::{File, OpenOptions},
 	io,
-	io::{prelude::*, SeekFrom},
+	io::{SeekFrom, prelude::*},
 	path::{Component, Path, PathBuf},
 };
 use util::{align_size, read_u32, write_u32};
 
 /// Maximum possible file size for files in asar archives.
-const MAX_SIZE: u64 = std::u32::MAX as u64;
+const MAX_SIZE: u64 = u32::MAX as u64;
 
 /// Read the header of an asar archive and extract the header size & json.
 ///
@@ -60,7 +60,7 @@ fn iterate_entries_err(
 		callback(current, &path)?;
 		if current["files"] != Value::Null {
 			for (key, val) in current["files"].as_object().unwrap() {
-				helper(&val, path.join(key), callback)?;
+				helper(val, path.join(key), callback)?;
 			}
 		}
 		Ok(())
@@ -97,8 +97,8 @@ pub fn list(archive: &str) -> Result<Vec<PathBuf>, io::Error> {
 ///
 /// ```no_run
 /// match asar::pack("myfolder", "myarchive.asar") {
-/// 	Ok(()) => println!("Success!"),
-/// 	Err(err) => panic!("This should not have happened!")
+///     Ok(()) => println!("Success!"),
+///     Err(err) => panic!("This should not have happened!")
 /// }
 /// ```
 pub fn pack(path: &str, dest: &str) -> Result<(), Error> {
@@ -111,7 +111,7 @@ pub fn pack(path: &str, dest: &str) -> Result<(), Error> {
 		fn walk_dir(
 			dir: impl AsRef<Path>,
 			json: &mut Value,
-			mut offset: &mut u64,
+			offset: &mut u64,
 		) -> Result<Vec<PathBuf>, Error> {
 			let mut files = vec![];
 			for entry in fs::read_dir(dir)? {
@@ -144,7 +144,7 @@ pub fn pack(path: &str, dest: &str) -> Result<(), Error> {
 					files.append(&mut walk_dir(
 						entry.path(),
 						&mut json[&name]["files"],
-						&mut offset,
+						offset,
 					)?);
 				}
 			}
@@ -225,7 +225,7 @@ pub fn pack(path: &str, dest: &str) -> Result<(), Error> {
 	fs::write(dest, &header)?;
 
 	// copy file contents
-	let mut archive = OpenOptions::new().write(true).append(true).open(dest)?;
+	let mut archive = OpenOptions::new().append(true).open(dest)?;
 	for filename in files {
 		io::copy(&mut File::open(filename)?, &mut archive)?;
 	}
@@ -239,8 +239,8 @@ pub fn pack(path: &str, dest: &str) -> Result<(), Error> {
 ///
 /// ```no_run
 /// match asar::extract("myarchive.asar", "extracted") {
-/// 	Ok(()) => println!("Success!"),
-/// 	Err(err) => panic!("This should not have happened!")
+///     Ok(()) => println!("Success!"),
+///     Err(err) => panic!("This should not have happened!")
 /// }
 /// ```
 pub fn extract(archive: &str, dest: &str) -> Result<(), Error> {
@@ -282,8 +282,8 @@ pub fn extract(archive: &str, dest: &str) -> Result<(), Error> {
 ///
 /// ```no_run
 /// match asar::extract("myarchive.asar", "file.txt") {
-/// 	Ok(()) => println!("Success!"),
-/// 	Err(err) => panic!("This should not have happened!")
+///     Ok(()) => println!("Success!"),
+///     Err(err) => panic!("This should not have happened!")
 /// }
 /// ```
 pub fn extract_file(archive: &str, dest: &str) -> Result<(), Error> {

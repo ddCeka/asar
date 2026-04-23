@@ -1,4 +1,4 @@
-use clap::{crate_version, crate_description, App, AppSettings, Arg, SubCommand};
+use clap::{App, AppSettings, Arg, SubCommand, crate_description, crate_version};
 
 fn main() -> Result<(), asar::Error> {
 	let args = App::new("asar")
