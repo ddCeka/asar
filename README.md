@@ -1,18 +1,35 @@
-# Asar
-[Asar](https://github.com/electron/asar) packager & extractor written in Rust.
+# asar
 
-## Command Line Interface
-`asar [SUBCOMMAND]`
+A tool to manipulate [@electron/asar](https://github.com/electron/asar) archive file written in Rust.
 
-### Subcommands
-`extract <ARCHIVE> <DEST>`  
-Extract all files from an asar archive
+## Building
 
-`extract-file <ARCHIVE> <DEST>`  
-Extract a single files from an asar archive
+```bash
+cargo build --release
+```
 
-`list <ARCHIVE>`  
-List all files included in an asar archive
+## Usage
 
-`pack <DIR> <DEST>`  
-Pack a directory into an asar archive
+```txt
+$ asar
+A tool to manipulate asar archive file
+
+Usage: asar <COMMAND>
+
+Commands:
+  pack          create asar archive
+  list          list files of asar archive
+  extract-file  extract one file from archive
+  extract       extract archive
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+# asar pack ...
+$ asar p ./app app.asar
+
+# asar extract ...
+$ asar e app.asar ./app
+```
