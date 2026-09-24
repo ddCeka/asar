@@ -1,6 +1,6 @@
 [package]
 name = "asar"
-version = "1.2.3"
+version = "1.2.4"
 authors = ["ddCeka"]
 edition = "2021"
 description = "A tool to manipulate asar archive file"
