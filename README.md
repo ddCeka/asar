@@ -16,7 +16,7 @@ cargo build --release
 $ asar
 A tool to manipulate asar archive files
 
-Usage: asar <COMMAND>
+Usage: asar [OPTIONS] <COMMAND>
 
 Commands:
   pack          create asar archive
@@ -26,44 +26,59 @@ Commands:
   help          Print this message or the help of the given subcommand(s)
 
 Options:
+  -v, --verbose  Print each file as it is processed
   -h, --help     Print help
   -V, --version  Print version
 ```
 
-### Auto-Detection for Game / Electron Directories
+### Auto-Detection & In-Place Workflow
 
-Instead of specifying full paths to `app.asar`, you can pass a root application or game directory directly. `asar` automatically resolves standard layouts (`<dir>/resources/app.asar`, `<dir>/resource/app.asar`, or `<dir>/app.asar`) and operates in place:
+Passing a root application or game directory (e.g., `gamename`) automatically locates `app.asar` or its unpacked directory inside `gamename/resources/` or `gamename/resource/`:
 
 ```bash
-# Extracts gamename/resource/app.asar directly into gamename/resource/ (removes app.asar)
+# Extract gamename/resource/app.asar directly into gamename/resource/ (removes app.asar by default)
 asar extract gamename
 
-# Repacks gamename/resource/ back into gamename/resource/app.asar (removes unpacked files)
+# Repack gamename/resource/ back into gamename/resource/app.asar (removes unpacked files by default)
 asar pack gamename
 
-# Lists entries inside gamename/resource/app.asar
+# List files inside gamename/resource/app.asar
 asar list gamename
 
-# Extracts a single file into gamename/resource/
+# Extract a single file from gamename/resource/app.asar into gamename/resource/
 asar extract-file gamename index.js
 ```
 
-> **Note:** By default, `extract` deletes the source `.asar` archive after extracting, and `pack` deletes the unpacked source files after creating the archive. Pass `--keep` (`-k`) to preserve the original files.
+> **Note:** By default, `extract` deletes the source `.asar` file after extraction completes, and `pack` removes the unpacked source files after creating the archive. Pass `-k` or `--keep` to retain the original files:
+> ```bash
+> asar extract gamename --keep
+> asar pack gamename -k
+> ```
 
-### Explicit Paths & Options
+### Verbose Output
+
+Pass `-v` or `--verbose` before or after any command to print each file as it is packed or extracted:
 
 ```bash
-# Pack a directory or glob (keep original files with -k)
-asar pack ./app app.asar -k
+asar -v extract gamename
+asar pack gamename --verbose
+```
 
-# List files in an archive
-asar list app.asar
+### Explicit Paths & Short Aliases
 
-# Extract an archive to the current directory (or a custom destination)
-asar extract app.asar -k
-asar extract app.asar ./out
+You can also pass direct file or folder paths and optional output destinations (defaulting to `.`):
 
-# Extract a single file to the current directory (or a custom destination)
-asar extract-file app.asar dir/file.txt
-asar extract-file app.asar dir/file.txt ./out
+```bash
+# Pack a folder or glob into an archive
+asar p ./app app.asar
+
+# Extract an archive into the current working directory or a custom folder
+asar e app.asar
+asar e app.asar ./extracted
+
+# Extract a single file into the current working directory or a custom folder
+asar ef app.asar dir/file.txt ./out
+
+# List archive contents
+asar ls app.asar
 ```

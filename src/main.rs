@@ -4,6 +4,10 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "asar", version, about, arg_required_else_help = true)]
 struct Cli {
+    /// Print each file as it is processed
+    #[arg(short, long, global = true)]
+    verbose: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -15,7 +19,7 @@ enum Commands {
     Pack {
         dir: PathBuf,
         dest: Option<PathBuf>,
-        /// Keep unpacked source files after packing
+        /// Keep source files after packing
         #[arg(short, long)]
         keep: bool,
     },
@@ -37,7 +41,7 @@ enum Commands {
     Extract {
         archive: PathBuf,
         dest: Option<PathBuf>,
-        /// Keep the original .asar archive after extracting
+        /// Keep the archive file after extraction
         #[arg(short, long)]
         keep: bool,
     },
@@ -48,7 +52,7 @@ fn main() -> Result<(), asar::Error> {
 
     match cli.command {
         Commands::Pack { dir, dest, keep } => {
-            asar::pack(&dir, dest, keep)?;
+            asar::pack(&dir, dest, keep, cli.verbose)?;
         }
         Commands::List { archive } => {
             for entry in asar::list(&archive)? {
@@ -60,14 +64,14 @@ fn main() -> Result<(), asar::Error> {
             file,
             dest,
         } => {
-            asar::extract_file(&archive, &file, dest)?;
+            asar::extract_file(&archive, &file, dest, cli.verbose)?;
         }
         Commands::Extract {
             archive,
             dest,
             keep,
         } => {
-            asar::extract(&archive, dest, keep)?;
+            asar::extract(&archive, dest, keep, cli.verbose)?;
         }
     }
 
