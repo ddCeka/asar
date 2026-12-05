@@ -11,20 +11,23 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// create asar archive
-    #[command(visible_alias = "p")]
+    #[command(alias = "p")]
     Pack { dir: PathBuf, dest: PathBuf },
 
     /// list files of asar archive
-    #[command(visible_aliases = ["l", "ls"])]
+    #[command(aliases = ["l", "ls"])]
     List { archive: PathBuf },
 
     /// extract one file from archive
-    #[command(visible_alias = "ef")]
+    #[command(alias = "ef")]
     ExtractFile { archive: PathBuf, file: PathBuf },
 
     /// extract archive
-    #[command(visible_alias = "e")]
-    Extract { archive: PathBuf, dest: PathBuf },
+    #[command(alias = "e")]
+    Extract {
+        archive: PathBuf,
+        dest: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<(), asar::Error> {
@@ -43,7 +46,7 @@ fn main() -> Result<(), asar::Error> {
             asar::extract_file(&archive, &file)?;
         }
         Commands::Extract { archive, dest } => {
-            asar::extract(&archive, &dest)?;
+            asar::extract(&archive, dest)?;
         }
     }
 

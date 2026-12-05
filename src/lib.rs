@@ -250,16 +250,23 @@ fn insert_glob_entry(
     Ok(())
 }
 
-/// Extracts all packed files from an asar archive into `dest`.
-pub fn extract(archive: impl AsRef<Path>, dest: impl AsRef<Path>) -> Result<(), Error> {
+/// Extracts all packed files from an asar archive into `dest` (defaults to `.` when `None`).
+pub fn extract<A, D>(archive: A, dest: Option<D>) -> Result<(), Error>
+where
+    A: AsRef<Path>,
+    D: AsRef<Path>,
+{
     let mut file = File::open(archive)?;
     let (payload_offset, header) = read_header(&mut file)?;
 
-    let dest = dest.as_ref();
-    fs::create_dir_all(dest)?;
+    let dest_path = dest
+        .as_ref()
+        .map(AsRef::as_ref)
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dest_path)?;
 
     visit_entries(&header.files, Path::new(""), &mut |entry, rel_path| {
-        let target_path = dest.join(rel_path);
+        let target_path = dest_path.join(rel_path);
         match entry {
             Entry::Directory { .. } => {
                 fs::create_dir_all(&target_path)?;
