@@ -12,7 +12,13 @@ struct Cli {
 enum Commands {
     /// create asar archive
     #[command(alias = "p")]
-    Pack { dir: PathBuf, dest: Option<PathBuf> },
+    Pack {
+        dir: PathBuf,
+        dest: Option<PathBuf>,
+        /// delete unpacked source files after creating the archive
+        #[arg(short, long)]
+        clean: bool,
+    },
 
     /// list files of asar archive
     #[command(aliases = ["l", "ls"])]
@@ -31,7 +37,7 @@ enum Commands {
     Extract {
         archive: PathBuf,
         dest: Option<PathBuf>,
-        /// Keep the source .asar archive after extracting
+        /// keep the source .asar archive after extracting
         #[arg(short, long)]
         keep: bool,
     },
@@ -41,8 +47,8 @@ fn main() -> Result<(), asar::Error> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Pack { dir, dest } => {
-            asar::pack(&dir, dest.as_deref())?;
+        Commands::Pack { dir, dest, clean } => {
+            asar::pack(&dir, dest, clean)?;
         }
         Commands::List { archive } => {
             for entry in asar::list(&archive)? {
@@ -54,14 +60,14 @@ fn main() -> Result<(), asar::Error> {
             file,
             dest,
         } => {
-            asar::extract_file(&archive, &file, dest.as_deref())?;
+            asar::extract_file(&archive, &file, dest)?;
         }
         Commands::Extract {
             archive,
             dest,
             keep,
         } => {
-            asar::extract(&archive, dest.as_deref(), keep)?;
+            asar::extract(&archive, dest, keep)?;
         }
     }
 
