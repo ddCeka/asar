@@ -1,15 +1,13 @@
-[workspace]
-members = [
-  "crates/*",
-]
-resolver = "2"
+[package]
+name = "asar"
+version = "1.2.4"
+authors = ["ddCeka"]
+description = "A tool to manipulate asar archive files"
+edition = "2024"
 
-[profile.dev]
-debug = true
-incremental = true
-
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = 3
-strip = true
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+glob = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
