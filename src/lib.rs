@@ -36,73 +36,52 @@ enum Entry {
     },
 }
 
-/// Resolves a direct `.asar` path or auto-detects `app.asar` inside a game directory.
-fn resolve_archive_path(input: &Path) -> Result<(PathBuf, bool), Error> {
-    if input.is_file() {
-        return Ok((input.to_path_buf(), false));
-    }
-
+/// Resolves a game directory to its `app.asar` path and reports whether auto-detection was used.
+fn resolve_archive_path(input: &Path) -> (PathBuf, bool) {
     if input.is_dir() {
-        let candidates = [
-            input.join("resources").join("app.asar"),
-            input.join("resource").join("app.asar"),
-            input.join("app.asar"),
-        ];
-
-        for candidate in candidates {
+        for rel in ["resources/app.asar", "resource/app.asar", "app.asar"] {
+            let candidate = input.join(rel);
             if candidate.is_file() {
-                return Ok((candidate, true));
+                return (candidate, true);
             }
         }
     }
-
-    Err(Error::FileNotFound(input.to_path_buf()))
+    (input.to_path_buf(), false)
 }
 
-/// Resolves `(pack_source, output_asar, is_auto_detected)` from a source directory/glob and optional destination.
-fn resolve_pack_paths(
-    source: &Path,
-    dest: Option<&Path>,
-) -> Result<(PathBuf, PathBuf, bool), Error> {
+/// Resolves a source directory and optional destination into `(source_dir, output_asar, is_auto)`.
+fn resolve_pack_paths(source: &Path, dest: Option<&Path>) -> (PathBuf, PathBuf, bool) {
     if let Some(d) = dest {
-        return Ok((source.to_path_buf(), d.to_path_buf(), false));
+        return (source.to_path_buf(), d.to_path_buf(), false);
     }
 
     if source.is_dir() {
-        let candidates = [
-            (
-                source.join("resources").join("app"),
-                source.join("resources").join("app.asar"),
-            ),
-            (
-                source.join("resource").join("app"),
-                source.join("resource").join("app.asar"),
-            ),
-            (
-                source.join("resources"),
-                source.join("resources").join("app.asar"),
-            ),
-            (
-                source.join("resource"),
-                source.join("resource").join("app.asar"),
-            ),
-        ];
-
-        for (src_dir, out_asar) in candidates {
-            if src_dir.is_dir() {
-                return Ok((src_dir, out_asar, true));
+        // Check `app` subfolders first so `app.asar` is placed alongside `app/` in `resource(s)/`.
+        for app_rel in ["resources/app", "resource/app"] {
+            let candidate = source.join(app_rel);
+            if candidate.is_dir() {
+                let out = candidate.parent().unwrap_or(source).join("app.asar");
+                return (candidate, out, true);
             }
         }
-
-        let file_name = source
-            .file_name()
-            .ok_or_else(|| Error::InvalidPath(source.to_path_buf()))?;
-        let mut out_asar = source.with_file_name(file_name);
-        out_asar.set_extension("asar");
-        return Ok((source.to_path_buf(), out_asar, false));
+        for res_rel in ["resources", "resource"] {
+            let candidate = source.join(res_rel);
+            if candidate.is_dir() {
+                let out = candidate.join("app.asar");
+                return (candidate, out, true);
+            }
+        }
+        let parent = source
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let stem = source.file_name().unwrap_or_default();
+        let mut out_name = stem.to_os_string();
+        out_name.push(".asar");
+        return (source.to_path_buf(), parent.join(out_name), false);
     }
 
-    Ok((source.to_path_buf(), PathBuf::from("app.asar"), false))
+    (source.to_path_buf(), PathBuf::from("app.asar"), false)
 }
 
 /// Returns `(payload_offset, parsed_header)`.
@@ -141,9 +120,9 @@ fn visit_entries(
     Ok(())
 }
 
-/// Lists all relative entry paths inside an asar archive or game directory.
+/// Lists all relative entry paths inside an asar archive (supports game directory auto-detection).
 pub fn list(archive: impl AsRef<Path>) -> Result<Vec<PathBuf>, Error> {
-    let (archive_path, _) = resolve_archive_path(archive.as_ref())?;
+    let (archive_path, _) = resolve_archive_path(archive.as_ref());
     let mut file = File::open(archive_path)?;
     let (_, header) = read_header(&mut file)?;
 
@@ -156,15 +135,17 @@ pub fn list(archive: impl AsRef<Path>) -> Result<Vec<PathBuf>, Error> {
     Ok(entries)
 }
 
-/// Packs a directory, game folder, or glob pattern into an asar archive.
-/// When `clean` is true, unpacked source files are removed after creating the archive.
-pub fn pack<S, D>(source: S, dest: Option<D>, clean: bool) -> Result<(), Error>
+/// Packs a directory or glob pattern into an asar archive, removing unpacked sources unless `keep` is true.
+pub fn pack<S, D>(source: S, dest: Option<D>, keep: bool) -> Result<(), Error>
 where
     S: AsRef<Path>,
     D: AsRef<Path>,
 {
-    let (resolved_source, resolved_dest, _) =
-        resolve_pack_paths(source.as_ref(), dest.as_ref().map(AsRef::as_ref))?;
+    let (resolved_source, resolved_dest, is_auto) =
+        resolve_pack_paths(source.as_ref(), dest.as_ref().map(AsRef::as_ref));
+
+    // Prevent self-packing when `app.asar` already exists inside `resource(s)/`.
+    let excluded_dest = fs::canonicalize(&resolved_dest).ok();
 
     let mut header = Header::default();
     let mut files_to_pack = Vec::new();
@@ -173,7 +154,7 @@ where
     if resolved_source.is_dir() {
         walk_dir(
             &resolved_source,
-            &resolved_dest,
+            excluded_dest.as_deref(),
             &mut header.files,
             &mut offset,
             &mut files_to_pack,
@@ -185,7 +166,9 @@ where
         }
 
         for entry_path in matches {
-            if entry_path == resolved_dest {
+            if let Some(excl) = excluded_dest.as_deref()
+                && fs::canonicalize(&entry_path).ok().as_deref() == Some(excl)
+            {
                 continue;
             }
             insert_glob_entry(
@@ -197,12 +180,6 @@ where
         }
     } else {
         return Err(Error::InvalidUtf8Path(resolved_source));
-    }
-
-    if let Some(parent) = resolved_dest.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
     }
 
     let mut buffer = serde_json::to_vec(&header)?;
@@ -218,6 +195,9 @@ where
     write_u32(&mut buffer[8..12], 4 + aligned_size as u32);
     write_u32(&mut buffer[12..16], json_size as u32);
 
+    if let Some(parent) = resolved_dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
     fs::write(&resolved_dest, &buffer)?;
 
     {
@@ -228,41 +208,43 @@ where
         }
     }
 
-    if clean {
-        clean_packed_source(&resolved_source, &resolved_dest, &files_to_pack)?;
+    if !keep && resolved_source.is_dir() {
+        clean_packed_source(&resolved_source, &resolved_dest, &header.files, is_auto)?;
     }
 
     Ok(())
 }
 
 fn clean_packed_source(
-    resolved_source: &Path,
-    resolved_dest: &Path,
-    files_to_pack: &[PathBuf],
+    source_dir: &Path,
+    dest_asar: &Path,
+    top_entries: &BTreeMap<String, Entry>,
+    is_auto: bool,
 ) -> Result<(), Error> {
-    if resolved_source.is_dir() {
-        // When `resolved_dest` lives inside `resolved_source` (e.g., `resource/app.asar`),
-        // remove only the packed entries inside `resolved_source` so the new archive stays intact.
-        if resolved_dest.parent() == Some(resolved_source) {
-            for entry in fs::read_dir(resolved_source)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path == resolved_dest {
-                    continue;
-                }
-                if entry.metadata()?.is_dir() {
-                    fs::remove_dir_all(&path)?;
-                } else {
-                    fs::remove_file(&path)?;
+    let dest_canon = fs::canonicalize(dest_asar)?;
+    let source_canon = fs::canonicalize(source_dir)?;
+
+    // Remove the entire folder unless `app.asar` sits directly inside it (e.g. `resource/app.asar`).
+    if is_auto && dest_canon.parent() != Some(source_canon.as_path()) {
+        fs::remove_dir_all(source_dir)?;
+        return Ok(());
+    }
+
+    for (name, entry) in top_entries {
+        let target = source_dir.join(name);
+        if fs::canonicalize(&target).ok().as_deref() == Some(dest_canon.as_path()) {
+            continue;
+        }
+        match entry {
+            Entry::Directory { .. } => {
+                if target.exists() {
+                    fs::remove_dir_all(&target)?;
                 }
             }
-        } else {
-            fs::remove_dir_all(resolved_source)?;
-        }
-    } else {
-        for file_path in files_to_pack {
-            if file_path.is_file() {
-                fs::remove_file(file_path)?;
+            Entry::File { .. } => {
+                if target.exists() {
+                    fs::remove_file(&target)?;
+                }
             }
         }
     }
@@ -272,7 +254,7 @@ fn clean_packed_source(
 
 fn walk_dir(
     dir: &Path,
-    skip_path: &Path,
+    excluded_dest: Option<&Path>,
     tree: &mut BTreeMap<String, Entry>,
     offset: &mut u64,
     files_to_pack: &mut Vec<PathBuf>,
@@ -280,7 +262,10 @@ fn walk_dir(
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path == skip_path {
+
+        if let Some(excl) = excluded_dest
+            && fs::canonicalize(&path).ok().as_deref() == Some(excl)
+        {
             continue;
         }
 
@@ -311,7 +296,7 @@ fn walk_dir(
             files_to_pack.push(path);
         } else if meta.is_dir() {
             let mut sub_files = BTreeMap::new();
-            walk_dir(&path, skip_path, &mut sub_files, offset, files_to_pack)?;
+            walk_dir(&path, excluded_dest, &mut sub_files, offset, files_to_pack)?;
             tree.insert(name, Entry::Directory { files: sub_files });
         }
     }
@@ -388,32 +373,33 @@ fn insert_glob_entry(
     Ok(())
 }
 
-/// Extracts all packed files from an asar archive into `dest`, or directly beside `app.asar` when auto-detected.
-/// Removes the source `.asar` file after extraction unless `keep` is true.
+/// Extracts all packed files from an asar archive, removing the `.asar` file unless `keep` is true.
 pub fn extract<A, D>(archive: A, dest: Option<D>, keep: bool) -> Result<(), Error>
 where
     A: AsRef<Path>,
     D: AsRef<Path>,
 {
-    let (archive_path, is_auto_detected) = resolve_archive_path(archive.as_ref())?;
+    let (archive_path, is_auto) = resolve_archive_path(archive.as_ref());
 
-    let target_dest = match dest {
-        Some(d) => d.as_ref().to_path_buf(),
-        None if is_auto_detected => archive_path
+    let default_dest = if is_auto {
+        archive_path
             .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf(),
-        None => PathBuf::from("."),
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    } else {
+        PathBuf::from(".")
     };
+    let target_dir = dest.as_ref().map(AsRef::as_ref).unwrap_or(&default_dest);
 
     {
         let mut file = File::open(&archive_path)?;
         let (payload_offset, header) = read_header(&mut file)?;
 
-        fs::create_dir_all(&target_dest)?;
+        fs::create_dir_all(target_dir)?;
 
         visit_entries(&header.files, Path::new(""), &mut |entry, rel_path| {
-            let target_path = target_dest.join(rel_path);
+            let target_path = target_dir.join(rel_path);
             match entry {
                 Entry::Directory { .. } => {
                     fs::create_dir_all(&target_path)?;
@@ -449,14 +435,14 @@ where
     Ok(())
 }
 
-/// Extracts a single file from an asar archive into `dest` (defaulting to the auto-detected resource folder or `.`).
+/// Extracts a single file from an asar archive into `dest` (defaults to auto-detected archive parent or `.`).
 pub fn extract_file<A, F, D>(archive: A, archive_file_path: F, dest: Option<D>) -> Result<(), Error>
 where
     A: AsRef<Path>,
     F: AsRef<Path>,
     D: AsRef<Path>,
 {
-    let (archive_path, is_auto_detected) = resolve_archive_path(archive.as_ref())?;
+    let (archive_path, is_auto) = resolve_archive_path(archive.as_ref());
 
     let target_rel = sanitize_archive_path(archive_file_path.as_ref())
         .ok_or_else(|| Error::InvalidPath(archive_file_path.as_ref().to_path_buf()))?;
@@ -465,14 +451,16 @@ where
         .file_name()
         .ok_or_else(|| Error::InvalidPath(target_rel.to_path_buf()))?;
 
-    let target_dir = match dest {
-        Some(d) => d.as_ref().to_path_buf(),
-        None if is_auto_detected => archive_path
+    let default_dir = if is_auto {
+        archive_path
             .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf(),
-        None => PathBuf::from("."),
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    } else {
+        PathBuf::from(".")
     };
+    let out_dir = dest.as_ref().map(AsRef::as_ref).unwrap_or(&default_dir);
 
     let mut file = File::open(&archive_path)?;
     let (payload_offset, header) = read_header(&mut file)?;
@@ -482,11 +470,11 @@ where
         if rel_path == target_rel
             && let Entry::File { offset, size, .. } = entry
         {
-            fs::create_dir_all(&target_dir)?;
+            fs::create_dir_all(out_dir)?;
             let offset_val = offset.parse::<u64>()?;
             file.seek(SeekFrom::Start(payload_offset + offset_val))?;
 
-            let mut out_file = File::create(target_dir.join(file_name))?;
+            let mut out_file = File::create(out_dir.join(file_name))?;
             let mut limited = (&mut file).take(*size);
             io::copy(&mut limited, &mut out_file)?;
             extracted = true;

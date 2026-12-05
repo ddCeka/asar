@@ -15,9 +15,9 @@ enum Commands {
     Pack {
         dir: PathBuf,
         dest: Option<PathBuf>,
-        /// delete unpacked source files after creating the archive
+        /// Keep unpacked source files after packing
         #[arg(short, long)]
-        clean: bool,
+        keep: bool,
     },
 
     /// list files of asar archive
@@ -37,7 +37,7 @@ enum Commands {
     Extract {
         archive: PathBuf,
         dest: Option<PathBuf>,
-        /// keep the source .asar archive after extracting
+        /// Keep the original .asar archive after extracting
         #[arg(short, long)]
         keep: bool,
     },
@@ -47,8 +47,8 @@ fn main() -> Result<(), asar::Error> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Pack { dir, dest, clean } => {
-            asar::pack(&dir, dest, clean)?;
+        Commands::Pack { dir, dest, keep } => {
+            asar::pack(&dir, dest, keep)?;
         }
         Commands::List { archive } => {
             for entry in asar::list(&archive)? {
