@@ -49,7 +49,7 @@ fn read_header(reader: &mut File) -> Result<(u64, Header), Error> {
 
     let header: Header = serde_json::from_slice(&json_buffer)?;
 
-    // header_size excludes the first two 4-byte Chromium Pickle length fields.
+    // `header_size` excludes the first two 4-byte Chromium Pickle length fields.
     Ok((header_size + 8, header))
 }
 
@@ -101,6 +101,7 @@ fn resolve_pack_paths(source: &Path, dest: Option<&Path>) -> (PathBuf, PathBuf, 
             let candidate_src = source.join(rel_src);
             if candidate_src.is_dir() {
                 let candidate_dest = source.join(rel_dest);
+                // Prevent self-packing when output archive lives inside the source folder.
                 let skip = if candidate_dest.starts_with(&candidate_src) {
                     Some(candidate_dest.clone())
                 } else {
@@ -231,8 +232,8 @@ fn clean_packed_source(
 ) -> Result<(), Error> {
     if is_dir_source {
         if resolved_dest.starts_with(resolved_source) {
-            // Destination archive sits inside the source directory (e.g. `gamename/resource/app.asar`);
-            // remove only the packed entries inside it while preserving the newly created archive.
+            // Preserve the newly written archive when it sits inside `resolved_source`
+            // (e.g. `gamename/resource/app.asar`).
             for entry in fs::read_dir(resolved_source)? {
                 let entry = entry?;
                 let path = entry.path();
@@ -394,7 +395,7 @@ fn insert_glob_entry(
     Ok(())
 }
 
-/// Extracts all packed files from an asar archive into `dest`, or directly into the archive's
+/// Extracts all packed files from an asar archive into `dest`, or into the archive's parent
 /// directory when `archive` is an auto-detected game folder and `dest` is `None`.
 pub fn extract<A, D>(archive: A, dest: Option<D>, keep: bool, verbose: bool) -> Result<(), Error>
 where
@@ -455,6 +456,7 @@ where
         Ok(())
     })?;
 
+    // Release file handle before deleting the source archive (required on Windows).
     drop(file);
     if !keep {
         fs::remove_file(&archive_path)?;
