@@ -5,6 +5,7 @@ pub use error::Error;
 use glob::glob;
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
@@ -34,6 +35,37 @@ enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unpacked: Option<bool>,
     },
+}
+
+/// Resolves a direct `.asar` path or auto-detects `app.asar` inside common game layouts.
+fn resolve_archive_path(input: &Path) -> Result<PathBuf, Error> {
+    if input.is_file() {
+        return Ok(input.to_path_buf());
+    }
+    if input.is_dir() {
+        const CANDIDATES: &[&str] = &["resources/app.asar", "resource/app.asar", "app.asar"];
+        for candidate in CANDIDATES {
+            let path = input.join(candidate);
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+    }
+    Err(Error::FileNotFound(input.to_path_buf()))
+}
+
+/// Resolves an existing resource directory when packing a game root folder.
+fn resolve_pack_source(input: &Path) -> PathBuf {
+    if input.is_dir() {
+        const CANDIDATES: &[&str] = &["resources/app", "resource/app", "resources", "resource"];
+        for candidate in CANDIDATES {
+            let path = input.join(candidate);
+            if path.is_dir() {
+                return path;
+            }
+        }
+    }
+    input.to_path_buf()
 }
 
 /// Returns `(payload_offset, parsed_header)`.
@@ -74,7 +106,8 @@ fn visit_entries(
 
 /// Lists all relative entry paths inside an asar archive.
 pub fn list(archive: impl AsRef<Path>) -> Result<Vec<PathBuf>, Error> {
-    let mut file = File::open(archive)?;
+    let archive_path = resolve_archive_path(archive.as_ref())?;
+    let mut file = File::open(archive_path)?;
     let (_, header) = read_header(&mut file)?;
 
     let mut entries = Vec::new();
@@ -86,19 +119,31 @@ pub fn list(archive: impl AsRef<Path>) -> Result<Vec<PathBuf>, Error> {
     Ok(entries)
 }
 
-/// Packs a directory or glob pattern into an asar archive.
-pub fn pack(source: impl AsRef<Path>, dest: impl AsRef<Path>) -> Result<(), Error> {
-    let source = source.as_ref();
+/// Packs a directory, game folder, or glob pattern into an asar archive.
+///
+/// When `dest` is `None`, writes `app.asar` beside the resolved source folder (or in `.` for globs).
+pub fn pack<S, D>(source: S, dest: Option<D>) -> Result<(), Error>
+where
+    S: AsRef<Path>,
+    D: AsRef<Path>,
+{
+    let raw_source = source.as_ref();
+    let resolved_source = resolve_pack_source(raw_source);
     let mut header = Header::default();
     let mut files_to_pack = Vec::new();
     let mut offset = 0u64;
 
-    if source.is_dir() {
-        walk_dir(source, &mut header.files, &mut offset, &mut files_to_pack)?;
-    } else if let Some(pattern) = source.to_str() {
+    if resolved_source.is_dir() {
+        walk_dir(
+            &resolved_source,
+            &mut header.files,
+            &mut offset,
+            &mut files_to_pack,
+        )?;
+    } else if let Some(pattern) = resolved_source.to_str() {
         let matches: Vec<PathBuf> = glob(pattern)?.collect::<Result<_, _>>()?;
         if matches.is_empty() {
-            return Err(Error::InvalidSource(source.to_path_buf()));
+            return Err(Error::InvalidSource(raw_source.to_path_buf()));
         }
 
         for entry_path in matches {
@@ -110,7 +155,23 @@ pub fn pack(source: impl AsRef<Path>, dest: impl AsRef<Path>) -> Result<(), Erro
             )?;
         }
     } else {
-        return Err(Error::InvalidUtf8Path(source.to_path_buf()));
+        return Err(Error::InvalidUtf8Path(raw_source.to_path_buf()));
+    }
+
+    let target_dest: Cow<'_, Path> = match &dest {
+        Some(path) => Cow::Borrowed(path.as_ref()),
+        None if resolved_source.is_dir() => {
+            let parent = resolved_source
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            Cow::Owned(parent.join("app.asar"))
+        }
+        None => Cow::Borrowed(Path::new("app.asar")),
+    };
+
+    if let Some(parent) = target_dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
     }
 
     let mut buffer = serde_json::to_vec(&header)?;
@@ -126,9 +187,9 @@ pub fn pack(source: impl AsRef<Path>, dest: impl AsRef<Path>) -> Result<(), Erro
     write_u32(&mut buffer[8..12], 4 + aligned_size as u32);
     write_u32(&mut buffer[12..16], json_size as u32);
 
-    fs::write(&dest, &buffer)?;
+    fs::write(&target_dest, &buffer)?;
 
-    let mut archive = OpenOptions::new().append(true).open(&dest)?;
+    let mut archive = OpenOptions::new().append(true).open(&target_dest)?;
     for file_path in files_to_pack {
         let mut input = File::open(file_path)?;
         io::copy(&mut input, &mut archive)?;
@@ -150,6 +211,11 @@ fn walk_dir(
             .file_name()
             .into_string()
             .map_err(|_| Error::InvalidUtf8Path(path.clone()))?;
+
+        // Avoid packing an existing app.asar into itself when packing a resource directory.
+        if name == "app.asar" {
+            continue;
+        }
 
         let meta = entry.metadata()?;
         if meta.is_file() {
@@ -250,23 +316,30 @@ fn insert_glob_entry(
     Ok(())
 }
 
-/// Extracts all packed files from an asar archive into `dest` (defaults to `.` when `None`).
+/// Extracts all packed files from an asar archive into `dest` (defaults to `.` or the parent folder of an auto-detected archive).
 pub fn extract<A, D>(archive: A, dest: Option<D>) -> Result<(), Error>
 where
     A: AsRef<Path>,
     D: AsRef<Path>,
 {
-    let mut file = File::open(archive)?;
+    let input = archive.as_ref();
+    let archive_path = resolve_archive_path(input)?;
+    let mut file = File::open(&archive_path)?;
     let (payload_offset, header) = read_header(&mut file)?;
 
-    let dest_path = dest
-        .as_ref()
-        .map(AsRef::as_ref)
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(dest_path)?;
+    let target_dir: Cow<'_, Path> = match &dest {
+        Some(path) => Cow::Borrowed(path.as_ref()),
+        None if input.is_dir() => {
+            let parent = archive_path.parent().unwrap_or_else(|| Path::new("."));
+            Cow::Owned(parent.to_path_buf())
+        }
+        None => Cow::Borrowed(Path::new(".")),
+    };
+
+    fs::create_dir_all(&target_dir)?;
 
     visit_entries(&header.files, Path::new(""), &mut |entry, rel_path| {
-        let target_path = dest_path.join(rel_path);
+        let target_path = target_dir.join(rel_path);
         match entry {
             Entry::Directory { .. } => {
                 fs::create_dir_all(&target_path)?;
@@ -295,11 +368,13 @@ where
     })
 }
 
-/// Extracts a single file from an asar archive into the current working directory.
-pub fn extract_file(
-    archive: impl AsRef<Path>,
-    archive_file_path: impl AsRef<Path>,
-) -> Result<(), Error> {
+/// Extracts a single file from an asar archive into `dest` (defaults to `.` or the parent folder of an auto-detected archive).
+pub fn extract_file<A, F, D>(archive: A, archive_file_path: F, dest: Option<D>) -> Result<(), Error>
+where
+    A: AsRef<Path>,
+    F: AsRef<Path>,
+    D: AsRef<Path>,
+{
     let target_rel = sanitize_archive_path(archive_file_path.as_ref())
         .ok_or_else(|| Error::InvalidPath(archive_file_path.as_ref().to_path_buf()))?;
 
@@ -307,8 +382,22 @@ pub fn extract_file(
         .file_name()
         .ok_or_else(|| Error::InvalidPath(target_rel.to_path_buf()))?;
 
-    let mut file = File::open(archive)?;
+    let input = archive.as_ref();
+    let archive_path = resolve_archive_path(input)?;
+    let mut file = File::open(&archive_path)?;
     let (payload_offset, header) = read_header(&mut file)?;
+
+    let out_dir: Cow<'_, Path> = match &dest {
+        Some(path) => Cow::Borrowed(path.as_ref()),
+        None if input.is_dir() => {
+            let parent = archive_path.parent().unwrap_or_else(|| Path::new("."));
+            Cow::Owned(parent.to_path_buf())
+        }
+        None => Cow::Borrowed(Path::new(".")),
+    };
+
+    fs::create_dir_all(&out_dir)?;
+    let out_path = out_dir.join(file_name);
 
     let mut extracted = false;
     visit_entries(&header.files, Path::new(""), &mut |entry, rel_path| {
@@ -318,7 +407,7 @@ pub fn extract_file(
             let offset_val = offset.parse::<u64>()?;
             file.seek(SeekFrom::Start(payload_offset + offset_val))?;
 
-            let mut out_file = File::create(file_name)?;
+            let mut out_file = File::create(&out_path)?;
             let mut limited = (&mut file).take(*size);
             io::copy(&mut limited, &mut out_file)?;
             extracted = true;
